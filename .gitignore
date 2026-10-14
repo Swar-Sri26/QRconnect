@@ -1,0 +1,9 @@
+# Node modules
+Frontend/node_modules/
+server/node_modules/
+
+# Environment files
+server/src/.env
+
+#Databsase and json files
+server/uploads
