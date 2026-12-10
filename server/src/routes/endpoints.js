@@ -1,14 +1,22 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const router = express.Router();
-const { body, param } = require('express-validator');
+const { body } = require('express-validator');
 const QRCode = require('qrcode');
 const bcrypt = require('bcryptjs');
 const Endpoint = require('../models/Endpoint');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const File = require('../models/File');
+const User = require('../models/User');
 const { authenticate } = require('../middleware/auth');
 const { validate } = require('../middleware/errorHandler');
+const { UPLOAD_DIR } = require('../middleware/upload');
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
  * GET /api/endpoints
@@ -26,7 +34,7 @@ router.get('/', authenticate, async (req, res, next) => {
       query.status = status;
     }
     if (search) {
-      query.name = { $regex: search, $options: 'i' };
+      query.name = { $regex: escapeRegex(String(search)), $options: 'i' };
     }
 
     const endpoints = await Endpoint.find(query).sort({ createdAt: -1 });
@@ -41,7 +49,29 @@ router.get('/', authenticate, async (req, res, next) => {
     }
     if (updates.length) await Promise.all(updates);
 
-    res.json({ endpoints });
+    // Attach lightweight participant summaries per endpoint
+    const endpointIds = endpoints.map((e) => e._id);
+    const convs = await Conversation.find({ endpoint: { $in: endpointIds } })
+      .select('endpoint visitor.name status createdAt')
+      .lean();
+    const participantsByEp = {};
+    for (const c of convs) {
+      const key = c.endpoint.toString();
+      if (!participantsByEp[key]) participantsByEp[key] = [];
+      participantsByEp[key].push({
+        id: c._id.toString(),
+        name: c.visitor?.name || 'Visitor',
+        status: c.status === 'blocked' ? 'blocked' : 'active',
+        joinedAt: c.createdAt,
+      });
+    }
+
+    const enriched = endpoints.map((ep) => ({
+      ...ep.toJSON(),
+      participants: participantsByEp[ep._id.toString()] || [],
+    }));
+
+    res.json({ endpoints: enriched });
   } catch (err) {
     next(err);
   }
@@ -70,6 +100,13 @@ router.post(
   async (req, res, next) => {
     try {
       const { name, type, retentionDays, accessControl = {} } = req.body;
+
+      if (type !== 'permanent' && !retentionDays) {
+        return res.status(422).json({ message: 'Retention days is required for temporary and file drop endpoints.' });
+      }
+      if (accessControl.requiresPassword && (!accessControl.password || !String(accessControl.password).trim())) {
+        return res.status(422).json({ message: 'Password is required when password protection is enabled.' });
+      }
 
       let expiresAt = null;
       if (type !== 'permanent' && retentionDays) {
@@ -163,23 +200,28 @@ router.patch(
   validate,
   async (req, res, next) => {
     try {
-      const endpoint = await Endpoint.findOne({ _id: req.params.id, owner: req.user._id });
+      const endpoint = await Endpoint.findOne({ _id: req.params.id, owner: req.user._id }).select('+accessControl.password');
       if (!endpoint) return res.status(404).json({ message: 'Endpoint not found.' });
 
       const { name, status, accessControl } = req.body;
-      if (name) endpoint.name = name;
+      if (name !== undefined) endpoint.name = name;
       if (status) endpoint.status = status;
       if (accessControl) {
         if (accessControl.isPublic !== undefined) endpoint.accessControl.isPublic = accessControl.isPublic;
-        if (accessControl.requiresApproval !== undefined)
-          endpoint.accessControl.requiresApproval = accessControl.requiresApproval;
+        if (accessControl.requiresApproval !== undefined) {
+          endpoint.accessControl.requiresApproval = endpoint.type === 'permanent' ? true : accessControl.requiresApproval;
+        }
         if (accessControl.requiresPassword !== undefined) {
-          endpoint.accessControl.requiresPassword = accessControl.requiresPassword;
-          if (accessControl.requiresPassword && accessControl.password) {
-            endpoint.accessControl.password = await bcrypt.hash(accessControl.password, 10);
-          } else if (!accessControl.requiresPassword) {
+          if (accessControl.requiresPassword) {
+            if (accessControl.password && String(accessControl.password).trim()) {
+              endpoint.accessControl.password = await bcrypt.hash(accessControl.password, 10);
+            } else if (!endpoint.accessControl.password) {
+              return res.status(422).json({ message: 'Password is required when enabling password protection.' });
+            }
+          } else {
             endpoint.accessControl.password = null;
           }
+          endpoint.accessControl.requiresPassword = accessControl.requiresPassword;
         }
       }
 
@@ -199,6 +241,34 @@ router.delete('/:id', authenticate, async (req, res, next) => {
   try {
     const endpoint = await Endpoint.findOne({ _id: req.params.id, owner: req.user._id });
     if (!endpoint) return res.status(404).json({ message: 'Endpoint not found.' });
+
+    // Delete physical files and calculate freed bytes
+    const [dropFiles, msgFiles] = await Promise.all([
+      File.find({ endpoint: endpoint._id, isDeleted: false }).select('storedName size'),
+      Message.find({ endpoint: endpoint._id, isDeleted: false, file: { $ne: null } }).select('file.storedName file.size'),
+    ]);
+
+    let freedBytes = 0;
+    for (const f of dropFiles) {
+      const p = path.join(UPLOAD_DIR, f.storedName);
+      if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
+      freedBytes += f.size || 0;
+    }
+    for (const m of msgFiles) {
+      if (m.file?.storedName) {
+        const p = path.join(UPLOAD_DIR, m.file.storedName);
+        if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
+        freedBytes += m.file.size || 0;
+      }
+    }
+
+    if (freedBytes > 0) {
+      const owner = await User.findById(req.user._id).select('storageUsedBytes');
+      if (owner) {
+        owner.storageUsedBytes = Math.max(0, (owner.storageUsedBytes || 0) - freedBytes);
+        await owner.save();
+      }
+    }
 
     // Delete all related data
     await Promise.all([
@@ -255,8 +325,22 @@ router.post('/:id/participants/:conversationId/block', authenticate, async (req,
     });
     if (!conversation) return res.status(404).json({ message: 'Conversation not found.' });
 
+    const wasActive = conversation.status === 'active';
     conversation.status = 'blocked';
     await conversation.save();
+
+    if (wasActive) {
+      await Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.activeChats': -1 } });
+    }
+
+    if (req.io) {
+      req.io.to(`conversation:${conversation.id}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+      req.io.to(`owner:${req.user._id.toString()}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+    }
 
     res.json({ message: 'Participant blocked.', conversation });
   } catch (err) {
@@ -279,14 +363,64 @@ router.post('/:id/participants/:conversationId/approve', authenticate, async (re
     });
     if (!conversation) return res.status(404).json({ message: 'Conversation not found.' });
 
+    const wasActive = conversation.status === 'active';
     conversation.approvalStatus = 'approved';
     conversation.status = 'active';
     await conversation.save();
 
-    // Update endpoint stats
-    await Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.activeChats': 1 } });
+    if (!wasActive) {
+      await Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.activeChats': 1 } });
+    }
+
+    if (req.io) {
+      req.io.to(`conversation:${conversation.id}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+      req.io.to(`owner:${req.user._id.toString()}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+    }
 
     res.json({ message: 'Connection approved.', conversation });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/endpoints/:id/participants/:conversationId/decline
+ * Decline a pending connection request.
+ */
+router.post('/:id/participants/:conversationId/decline', authenticate, async (req, res, next) => {
+  try {
+    const endpoint = await Endpoint.findOne({ _id: req.params.id, owner: req.user._id });
+    if (!endpoint) return res.status(404).json({ message: 'Endpoint not found.' });
+
+    const conversation = await Conversation.findOne({
+      _id: req.params.conversationId,
+      endpoint: endpoint._id,
+    });
+    if (!conversation) return res.status(404).json({ message: 'Conversation not found.' });
+
+    const wasActive = conversation.status === 'active';
+    conversation.approvalStatus = 'declined';
+    conversation.status = 'blocked';
+    await conversation.save();
+
+    if (wasActive) {
+      await Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.activeChats': -1 } });
+    }
+
+    if (req.io) {
+      req.io.to(`conversation:${conversation.id}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+      req.io.to(`owner:${req.user._id.toString()}`).emit('conversation_updated', {
+        conversation: conversation.toJSON(),
+      });
+    }
+
+    res.json({ message: 'Connection declined.', conversation });
   } catch (err) {
     next(err);
   }

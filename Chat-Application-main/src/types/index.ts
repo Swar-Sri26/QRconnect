@@ -8,6 +8,12 @@ export interface User {
   avatarUrl?: string;
   storageUsedBytes?: number;
   storageMaxBytes?: number;
+  notificationPreferences?: {
+    connectionRequests: boolean;
+    newMessages: boolean;
+    fileUploads: boolean;
+    expirationWarnings: boolean;
+  };
 }
 
 export interface AccessControl {
@@ -21,6 +27,12 @@ export interface Endpoint {
   name: string;
   type: EndpointType;
   ownerId: string;
+  owner?: {
+    id?: string;
+    name: string;
+    username: string;
+    avatarUrl?: string;
+  };
   status: 'active' | 'disabled' | 'expired';
   createdAt: string;
   expiresAt?: string;
@@ -32,6 +44,8 @@ export interface Endpoint {
   // Real backend fields
   token?: string;
   qrDataUrl?: string;
+  requiresPassword?: boolean;
+  requiresApproval?: boolean;
   accessControl?: AccessControl;
 }
 
@@ -45,9 +59,13 @@ export interface Participant {
 export interface Conversation {
   id: string;
   endpointId: string;
+  endpointName?: string;
+  endpointType?: EndpointType;
   visitorId: string;
   visitorName: string;
-  status: 'active' | 'expired' | 'pending';
+  status: 'active' | 'expired' | 'pending' | 'blocked';
+  approvalStatus?: 'pending' | 'approved' | 'declined';
+  createdAt?: string;
   lastActivity: string;
   expiresAt?: string;
   unreadCount: number;

@@ -85,10 +85,13 @@ router.delete('/:id', authenticate, async (req, res, next) => {
     fileDoc.isDeleted = true;
     await fileDoc.save();
 
-    // Update owner storage
-    await require('../models/User').findByIdAndUpdate(req.user._id, {
-      $inc: { storageUsedBytes: -fileDoc.size },
-    });
+    // Update owner storage safely (never negative)
+    const User = require('../models/User');
+    const owner = await User.findById(req.user._id).select('storageUsedBytes');
+    if (owner) {
+      owner.storageUsedBytes = Math.max(0, (owner.storageUsedBytes || 0) - (fileDoc.size || 0));
+      await owner.save();
+    }
 
     // Update endpoint stats
     await Endpoint.findByIdAndUpdate(fileDoc.endpoint, { $inc: { 'stats.filesCount': -1 } });

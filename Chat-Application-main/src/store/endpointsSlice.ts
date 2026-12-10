@@ -17,9 +17,9 @@ const initialState: EndpointsState = {
 // Async thunks
 export const fetchEndpoints = createAsyncThunk(
   'endpoints/fetchAll',
-  async (params: { type?: string; status?: string; search?: string } = {}, { rejectWithValue }) => {
+  async (params: { type?: string; status?: string; search?: string } | void = {}, { rejectWithValue }) => {
     try {
-      const data = await endpointsApi.list(params);
+      const data = await endpointsApi.list(params || undefined);
       return data.endpoints;
     } catch (err: any) {
       return rejectWithValue(err.message || 'Failed to fetch endpoints');

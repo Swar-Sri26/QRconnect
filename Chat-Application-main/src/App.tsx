@@ -3,9 +3,8 @@ import { Toaster } from './components/ui/toaster';
 import { useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchMeThunk } from './store/authSlice';
-import { addMessage, addConversation } from './store/chatSlice';
+import { setTheme } from './store/uiSlice';
 import { AppDispatch, RootState } from './store/store';
-import { connectOwnerSocket, disconnectSocket, getSocket } from './lib/socket';
 
 import Landing from './pages/Landing';
 import Login from './pages/Login';
@@ -18,13 +17,18 @@ import PrivacyPage from './pages/PrivacyPage';
 import SettingsPage from './pages/SettingsPage';
 import VisitorView from './pages/VisitorView';
 import FilesPage from './pages/FilesPage';
+import RequestsPage from './pages/RequestsPage';
 
 function App() {
   const dispatch = useDispatch<AppDispatch>();
-  const { isAuthenticated, isLoading } = useSelector((state: RootState) => state.auth);
+  const { isAuthenticated } = useSelector((state: RootState) => state.auth);
+  const theme = useSelector((state: RootState) => state.ui.theme);
 
   useEffect(() => {
-    // If there's a stored token, try to restore the session
+    const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | 'system' | null;
+    if (savedTheme) {
+      dispatch(setTheme(savedTheme));
+    }
     const token = localStorage.getItem('token');
     if (token) {
       dispatch(fetchMeThunk());
@@ -32,28 +36,11 @@ function App() {
   }, [dispatch]);
 
   useEffect(() => {
-    if (isAuthenticated) {
-      connectOwnerSocket();
-      const socket = getSocket();
-      
-      const handleNewMessage = (data: any) => {
-        dispatch(addMessage({ conversationId: data.conversationId, message: data.message }));
-      };
-      const handleNewConversation = (data: any) => {
-        dispatch(addConversation(data.conversation));
-      };
-
-      socket.on('new_message', handleNewMessage);
-      socket.on('new_conversation', handleNewConversation);
-
-      return () => {
-        socket.off('new_message', handleNewMessage);
-        socket.off('new_conversation', handleNewConversation);
-      };
-    } else {
-      disconnectSocket();
-    }
-  }, [isAuthenticated, dispatch]);
+    const root = document.documentElement;
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = theme === 'dark' || (theme === 'system' && prefersDark);
+    root.classList.toggle('dark', isDark);
+  }, [theme]);
 
   return (
     <Router>
@@ -90,6 +77,14 @@ function App() {
           element={
             <DashboardLayout>
               <ChatPage />
+            </DashboardLayout>
+          }
+        />
+        <Route
+          path="/dashboard/requests"
+          element={
+            <DashboardLayout>
+              <RequestsPage />
             </DashboardLayout>
           }
         />

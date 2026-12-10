@@ -55,7 +55,10 @@ async function request<T = unknown>(
   // Handle 204 No Content
   if (response.status === 204) return undefined as T;
 
-  const data = await response.json();
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await response.json()
+    : { message: await response.text() };
 
   if (!response.ok) {
     const error = new Error(data.message || `HTTP ${response.status}`);
@@ -83,10 +86,29 @@ export const authApi = {
 
   getMe: () => request<{ user: any }>('/auth/me'),
 
-  updateProfile: (data: { name?: string; username?: string }) =>
+  updateProfile: (data: {
+    name?: string;
+    username?: string;
+    notificationPreferences?: {
+      connectionRequests?: boolean;
+      newMessages?: boolean;
+      fileUploads?: boolean;
+      expirationWarnings?: boolean;
+    };
+  }) =>
     request<{ user: any }>('/auth/me', {
       method: 'PATCH',
       body: JSON.stringify(data),
+    }),
+
+  logoutAll: () =>
+    request<{ message: string; token: string }>('/auth/logout-all', {
+      method: 'POST',
+    }),
+
+  deleteAccount: () =>
+    request<{ message: string }>('/auth/me', {
+      method: 'DELETE',
     }),
 };
 
@@ -134,7 +156,12 @@ export const endpointsApi = {
     }),
 
   approveParticipant: (endpointId: string, conversationId: string) =>
-    request<{ message: string }>(`/endpoints/${endpointId}/participants/${conversationId}/approve`, {
+    request<{ message: string; conversation?: any }>(`/endpoints/${endpointId}/participants/${conversationId}/approve`, {
+      method: 'POST',
+    }),
+
+  declineParticipant: (endpointId: string, conversationId: string) =>
+    request<{ message: string; conversation?: any }>(`/endpoints/${endpointId}/participants/${conversationId}/decline`, {
       method: 'POST',
     }),
 };
@@ -163,6 +190,9 @@ export const conversationsApi = {
       body: formData,
     });
   },
+
+  messageFileUrl: (conversationId: string, messageId: string) =>
+    `${BASE_URL}/conversations/${conversationId}/messages/${messageId}/file`,
 };
 
 // ---- Visitor API ----
@@ -204,9 +234,10 @@ export const visitorApi = {
     });
   },
 
-  uploadFileDrop: (endpointToken: string, files: File[], visitorName: string) => {
+  uploadFileDrop: (endpointToken: string, files: File[], visitorName: string, password?: string) => {
     const formData = new FormData();
     formData.append('endpointToken', endpointToken);
+    if (password) formData.append('password', password);
     files.forEach((f) => formData.append('files', f));
     return request<{ files: any[]; message: string }>('/visitor/upload', {
       method: 'POST',
@@ -215,6 +246,9 @@ export const visitorApi = {
       visitorName,
     });
   },
+
+  messageFileUrl: (conversationId: string, messageId: string) =>
+    `${BASE_URL}/visitor/conversation/${conversationId}/messages/${messageId}/file`,
 };
 
 // ---- Files (owner) ----
@@ -235,8 +269,21 @@ export const filesApi = {
 // ---- Analytics ----
 export const analyticsApi = {
   overview: () => request<any>('/analytics/overview'),
-  dashboard: () => request<any>('/analytics/dashboard'),
+  dashboard: (endpointId?: string) => {
+    const query = endpointId && endpointId !== 'all' ? `?endpointId=${encodeURIComponent(endpointId)}` : '';
+    return request<any>(`/analytics/dashboard${query}`);
+  },
   recentActivity: () => request<{ events: any[] }>('/analytics/recent-activity'),
+};
+
+// ---- Privacy ----
+export const privacyApi = {
+  summary: () => request<any>('/privacy/summary'),
+  deleteTemporaryData: () =>
+    request<{ message: string; deletedConversations: number; deletedMessages: number; deletedFiles: number }>(
+      '/privacy/temporary-data',
+      { method: 'DELETE' }
+    ),
 };
 
 // ---- Helpers ----

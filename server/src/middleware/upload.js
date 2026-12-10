@@ -21,8 +21,23 @@ const storage = multer.diskStorage({
   },
 });
 
+const DEFAULT_ALLOWED_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'text/plain',
+  'application/zip',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+];
+
 function fileFilter(req, file, cb) {
-  const allowedTypes = (process.env.ALLOWED_FILE_TYPES || '').split(',').map((t) => t.trim());
+  const configured = (process.env.ALLOWED_FILE_TYPES || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const allowedTypes = configured.length ? configured : DEFAULT_ALLOWED_TYPES;
   if (allowedTypes.includes(file.mimetype)) {
     cb(null, true);
   } else {
@@ -65,4 +80,17 @@ function handleUploadError(err, req, res, next) {
   next(err);
 }
 
-module.exports = { upload, handleUploadError, UPLOAD_DIR };
+function cleanupUploadedFiles(req) {
+  const files = [];
+  if (req.file) files.push(req.file);
+  if (Array.isArray(req.files)) files.push(...req.files);
+  for (const f of files) {
+    if (f?.path && fs.existsSync(f.path)) {
+      try {
+        fs.unlinkSync(f.path);
+      } catch (_) {}
+    }
+  }
+}
+
+module.exports = { upload, handleUploadError, UPLOAD_DIR, cleanupUploadedFiles };

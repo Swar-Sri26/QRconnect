@@ -69,16 +69,20 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4">
-      <div className="w-full max-w-md">
+    <div className="min-h-screen relative flex items-center justify-center bg-muted/30 p-4 overflow-hidden">
+      <div className="pointer-events-none absolute inset-0 bg-grid-pattern opacity-40 [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]" />
+      <div className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-80 w-[34rem] rounded-full bg-primary/15 blur-3xl" />
+      <div className="w-full max-w-md relative z-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
         <div className="flex justify-center mb-8">
-          <Link to="/" className="flex items-center gap-2 font-bold text-2xl tracking-tight">
-            <QrCode className="h-8 w-8 text-primary" />
+          <Link to="/" className="flex items-center gap-2.5 font-bold text-2xl tracking-tight">
+            <div className="p-2 rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20 shadow-sm">
+              <QrCode className="h-7 w-7" />
+            </div>
             <span>QRConnect</span>
           </Link>
         </div>
 
-        <Card className="border-border/50 shadow-lg">
+        <Card className="border-border/60 shadow-xl shadow-primary/5 bg-card/95 backdrop-blur">
           <CardHeader className="space-y-1 text-center">
             <CardTitle className="text-2xl font-semibold tracking-tight">
               {mode === 'login' ? 'Welcome back' : 'Create your account'}

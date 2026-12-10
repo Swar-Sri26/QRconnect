@@ -16,7 +16,7 @@ QRConnect is a QR-based communication app. Users create QR endpoints (permanent 
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/en/) (v16+)
+- [Node.js](https://nodejs.org/en/) (v18+)
 - [MongoDB](https://www.mongodb.com/) (running locally or via MongoDB Atlas)
 
 ### 1. Database Configuration
@@ -25,20 +25,20 @@ Make sure your MongoDB server is running. The backend by default connects to `mo
 
 ### 2. Backend Setup
 
-1. Open a terminal and navigate to the backend server directory:
+1. From the repository root, navigate to the backend server directory:
    ```bash
-   cd Chat-Application-main/server
+   cd server
    ```
 2. Install dependencies:
    ```bash
    npm install
    ```
 3. Set up environment variables:
-   A `.env.example` file is provided in the `server` directory. Copy it to create your `.env` file:
+   Copy the example file in the `server` directory to create your `.env` file:
    ```bash
    cp .env.example .env
    ```
-   Modify the `.env` file if necessary (e.g., updating the `MONGODB_URI` or `JWT_SECRET`).
+   Set `JWT_SECRET` to a long random value and update `MONGODB_URI` if you use MongoDB Atlas instead of a local MongoDB instance.
 4. Start the backend server:
    ```bash
    npm run dev
@@ -47,7 +47,7 @@ Make sure your MongoDB server is running. The backend by default connects to `mo
 
 ### 3. Frontend Setup
 
-1. Open a new terminal and navigate to the frontend directory:
+1. From the repository root, open a new terminal and navigate to the frontend directory:
    ```bash
    cd Chat-Application-main
    ```

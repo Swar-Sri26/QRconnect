@@ -92,9 +92,10 @@ function setupSocketIO(io) {
     });
 
     /**
-     * Typing indicators.
+     * Typing indicators (only if socket has joined the room).
      */
     socket.on('typing', ({ conversationId }) => {
+      if (!conversationId || !socket.rooms.has(`conversation:${conversationId}`)) return;
       socket.to(`conversation:${conversationId}`).emit('user_typing', {
         conversationId,
         senderType: socket.userType,
@@ -102,6 +103,7 @@ function setupSocketIO(io) {
     });
 
     socket.on('stop_typing', ({ conversationId }) => {
+      if (!conversationId || !socket.rooms.has(`conversation:${conversationId}`)) return;
       socket.to(`conversation:${conversationId}`).emit('user_stop_typing', {
         conversationId,
         senderType: socket.userType,
@@ -109,17 +111,23 @@ function setupSocketIO(io) {
     });
 
     /**
-     * Mark messages as read.
+     * Mark messages as read (verify ownership or visitor session).
      */
     socket.on('mark_read', async ({ conversationId }) => {
       try {
+        if (!conversationId) return;
         if (socket.userType === 'owner') {
-          await Conversation.findByIdAndUpdate(conversationId, { unreadCountOwner: 0 });
+          const updated = await Conversation.findOneAndUpdate(
+            { _id: conversationId, owner: socket.userId },
+            { unreadCountOwner: 0 }
+          );
+          if (!updated) return;
         } else {
-          await Conversation.findOneAndUpdate(
+          const updated = await Conversation.findOneAndUpdate(
             { _id: conversationId, 'visitor.sessionId': socket.sessionId },
             { unreadCountVisitor: 0 }
           );
+          if (!updated) return;
         }
         socket.to(`conversation:${conversationId}`).emit('messages_read', {
           conversationId,

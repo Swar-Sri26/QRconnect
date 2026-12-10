@@ -77,4 +77,6 @@ messageSchema.set('toJSON', {
   },
 });
 
+messageSchema.index({ conversation: 1, isDeleted: 1, createdAt: 1 });
+
 module.exports = mongoose.model('Message', messageSchema);

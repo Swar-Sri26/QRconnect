@@ -6,13 +6,17 @@ interface AuthState {
   isAuthenticated: boolean;
   user: User | null;
   isLoading: boolean;
+  isInitialized: boolean;
   error: string | null;
 }
+
+const hasStoredToken = typeof window !== 'undefined' && Boolean(localStorage.getItem('token'));
 
 const initialState: AuthState = {
   isAuthenticated: false,
   user: null,
-  isLoading: false,
+  isLoading: hasStoredToken,
+  isInitialized: !hasStoredToken,
   error: null,
 };
 
@@ -58,7 +62,19 @@ export const fetchMeThunk = createAsyncThunk('auth/me', async (_, { rejectWithVa
 
 export const updateProfileThunk = createAsyncThunk(
   'auth/updateProfile',
-  async (updates: { name?: string; username?: string }, { rejectWithValue }) => {
+  async (
+    updates: {
+      name?: string;
+      username?: string;
+      notificationPreferences?: {
+        connectionRequests?: boolean;
+        newMessages?: boolean;
+        fileUploads?: boolean;
+        expirationWarnings?: boolean;
+      };
+    },
+    { rejectWithValue }
+  ) => {
     try {
       const data = await authApi.updateProfile(updates);
       return data.user;
@@ -81,14 +97,11 @@ const authSlice = createSlice({
       state.isAuthenticated = false;
       state.user = null;
       state.error = null;
+      state.isInitialized = true;
       localStorage.removeItem('token');
     },
     clearError: (state) => {
       state.error = null;
-    },
-    // Keep for backward compatibility
-    mockLogin: (state) => {
-      state.isAuthenticated = true;
     },
   },
   extraReducers: (builder) => {
@@ -131,11 +144,13 @@ const authSlice = createSlice({
       })
       .addCase(fetchMeThunk.fulfilled, (state, action) => {
         state.isLoading = false;
+        state.isInitialized = true;
         state.isAuthenticated = true;
         state.user = action.payload;
       })
       .addCase(fetchMeThunk.rejected, (state) => {
         state.isLoading = false;
+        state.isInitialized = true;
         state.isAuthenticated = false;
         state.user = null;
       });
@@ -148,5 +163,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { login, logout, clearError, mockLogin } = authSlice.actions;
+export const { login, logout, clearError } = authSlice.actions;
 export default authSlice.reducer;

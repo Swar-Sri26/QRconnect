@@ -1,34 +1,56 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState, AppDispatch } from '../store/store';
-import { setActiveConversation, fetchConversations, fetchMessages, sendMessage } from '../store/chatSlice';
+import { setActiveConversation, fetchConversations, fetchMessages, sendMessage, sendFile } from '../store/chatSlice';
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { ScrollArea } from '../components/ui/scroll-area';
-import { MessageSquare, Paperclip, Send, MoreVertical, Timer, FileIcon, Search, CheckCircle2, ArrowLeft, Download } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../components/ui/dropdown-menu';
+import { MessageSquare, Paperclip, Send, MoreVertical, Timer, FileIcon, Search, CheckCircle2, ArrowLeft, Download, Ban, Check } from 'lucide-react';
 import { format, formatDistanceToNow } from 'date-fns';
+import { useOwnerSocket } from '../hooks/useSocket';
+import { conversationsApi, endpointsApi } from '../lib/api';
+import { useToast } from '../hooks/use-toast';
 
 export default function ChatPage() {
   const dispatch = useDispatch<AppDispatch>();
+  const { toast } = useToast();
   const { conversations, messages, activeConversationId } = useSelector((state: RootState) => state.chat);
   const user = useSelector((state: RootState) => state.auth.user);
   const [inputText, setInputText] = useState('');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'temporary' | 'permanent'>('all');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const { joinConversation, leaveConversation, markRead } = useOwnerSocket();
 
   useEffect(() => {
     dispatch(fetchConversations());
   }, [dispatch]);
 
-useEffect(() => {
-  if (activeConversationId) {
-    dispatch(fetchMessages(activeConversationId));
-  }
-}, [activeConversationId, dispatch]);
+  useEffect(() => {
+    if (activeConversationId) {
+      dispatch(fetchMessages(activeConversationId));
+      joinConversation(activeConversationId);
+      markRead(activeConversationId);
+      return () => {
+        leaveConversation(activeConversationId);
+      };
+    }
+  }, [activeConversationId, dispatch, joinConversation, leaveConversation, markRead]);
 
   const activeConversation = conversations.find(c => c.id === activeConversationId);
   const activeMessages = activeConversationId ? messages[activeConversationId] || [] : [];
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeMessages.length, activeConversationId]);
 
   const filteredConversations = conversations.filter(c => {
     const matchesSearch = c.visitorName?.toLowerCase().includes(search.toLowerCase());
@@ -39,15 +61,86 @@ useEffect(() => {
     return true;
   });
 
-  const handleSendMessage = (e: React.FormEvent) => {
+  const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputText.trim() || !activeConversationId || !user) return;
 
-    dispatch(sendMessage({
-      conversationId: activeConversationId,
-      text: inputText
-    }));
+    const text = inputText;
     setInputText('');
+    const res = await dispatch(sendMessage({
+      conversationId: activeConversationId,
+      text,
+    }));
+    if (sendMessage.rejected.match(res)) {
+      setInputText(text);
+      toast({
+        title: 'Failed to send message',
+        description: (res.payload as string) || 'Conversation is not active.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeConversationId) return;
+    const res = await dispatch(sendFile({ conversationId: activeConversationId, file }));
+    if (sendFile.rejected.match(res)) {
+      toast({
+        title: 'File upload failed',
+        description: (res.payload as string) || 'Unable to upload file.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleDownloadAttachment = async (messageId: string, fileName: string) => {
+    if (!activeConversationId) return;
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(conversationsApi.messageFileUrl(activeConversationId, messageId), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error('Download failed');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName || 'attachment';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: err.message || 'Could not download attachment.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleBlockVisitor = async () => {
+    if (!activeConversation) return;
+    try {
+      await endpointsApi.blockParticipant(activeConversation.endpointId, activeConversation.id);
+      toast({ title: 'Visitor blocked' });
+      dispatch(fetchConversations());
+    } catch (err: any) {
+      toast({ title: 'Failed to block', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const handleApproveVisitor = async () => {
+    if (!activeConversation) return;
+    try {
+      await endpointsApi.approveParticipant(activeConversation.endpointId, activeConversation.id);
+      toast({ title: 'Connection approved' });
+      dispatch(fetchConversations());
+    } catch (err: any) {
+      toast({ title: 'Failed to approve', description: err.message, variant: 'destructive' });
+    }
   };
 
   return (
@@ -114,7 +207,11 @@ useEffect(() => {
                   </div>
                   <div className="flex justify-between items-center">
                     <p className="text-xs text-muted-foreground truncate pr-2">
-                      {messages[conv.id]?.[messages[conv.id].length - 1]?.text || 'Started connection'}
+                      {conv.status === 'pending'
+                        ? 'Pending approval'
+                        : conv.status === 'blocked'
+                        ? 'Blocked'
+                        : messages[conv.id]?.[messages[conv.id].length - 1]?.text || 'Started connection'}
                     </p>
                     {conv.unreadCount > 0 && (
                       <span className="h-5 w-5 rounded-full bg-primary flex items-center justify-center text-[10px] text-primary-foreground font-medium">
@@ -149,7 +246,11 @@ useEffect(() => {
               <div>
                 <h3 className="font-medium">{activeConversation.visitorName}</h3>
                 <div className="flex items-center text-xs text-muted-foreground">
-                  {activeConversation.expiresAt ? (
+                  {activeConversation.status === 'blocked' ? (
+                    <span className="text-destructive font-medium">Blocked</span>
+                  ) : activeConversation.status === 'pending' ? (
+                    <span className="text-amber-600 font-medium">Waiting for approval</span>
+                  ) : activeConversation.expiresAt ? (
                     <>
                       <Timer className="h-3 w-3 mr-1 text-amber-500" />
                       Expires {formatDistanceToNow(new Date(activeConversation.expiresAt), { addSuffix: true })}
@@ -163,32 +264,64 @@ useEffect(() => {
                 </div>
               </div>
             </div>
-            <Button variant="ghost" size="icon">
-              <MoreVertical className="h-5 w-5 text-muted-foreground" />
-            </Button>
+            <div className="flex items-center gap-2">
+              {activeConversation.status === 'pending' && (
+                <Button size="sm" onClick={handleApproveVisitor}>
+                  <Check className="h-4 w-4 mr-1" /> Approve
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon">
+                    <MoreVertical className="h-5 w-5 text-muted-foreground" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {activeConversation.status === 'pending' && (
+                    <DropdownMenuItem onClick={handleApproveVisitor}>
+                      <Check className="h-4 w-4 mr-2" /> Approve connection
+                    </DropdownMenuItem>
+                  )}
+                  {activeConversation.status !== 'blocked' && (
+                    <DropdownMenuItem className="text-destructive" onClick={handleBlockVisitor}>
+                      <Ban className="h-4 w-4 mr-2" /> Block visitor
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
 
           {/* Messages Area */}
           <ScrollArea className="flex-1 p-4 sm:p-6">
             <div className="space-y-6">
               <div className="text-center text-xs text-muted-foreground mb-8">
-                Connection established on {format(new Date(), 'MMMM d, yyyy')}
+                Connection established on{' '}
+                {format(new Date(activeConversation.createdAt || activeConversation.lastActivity), 'MMMM d, yyyy')}
               </div>
               {activeMessages.map(msg => {
                 const isMe = msg.senderId === user?.id;
                 return (
                   <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
                     <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} max-w-[80%]`}>
-                      <div className={`px-4 py-2.5 rounded-2xl ${isMe ? 'bg-primary text-primary-foreground rounded-tr-sm' : 'bg-muted rounded-tl-sm'}`}>
+                      <div className={`px-4 py-2.5 rounded-2xl shadow-sm ${isMe ? 'bg-primary text-primary-foreground rounded-tr-sm' : 'bg-muted/80 border border-border/40 rounded-tl-sm'}`}>
                         {msg.text && <p className="text-sm break-words">{msg.text}</p>}
                         {msg.file && (
                           <div className="flex items-center gap-3 mt-1 p-2 rounded-lg bg-background/20 backdrop-blur-sm border border-background/10">
                             <FileIcon className="h-8 w-8 opacity-80" />
                             <div className="text-left">
                               <p className="text-sm font-medium line-clamp-1">{msg.file.name}</p>
-                              <p className="text-xs opacity-70">{(msg.file.size / 1024 / 1024).toFixed(2)} MB • {msg.file.type.split('/')[1]?.toUpperCase()}</p>
+                              <p className="text-xs opacity-70">
+                                {(msg.file.size / 1024 / 1024).toFixed(2)} MB • {msg.file.type?.split('/')[1]?.toUpperCase() || 'FILE'}
+                              </p>
                             </div>
-                            <Button size="icon" variant="ghost" className="h-8 w-8 ml-2 hover:bg-background/20">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-8 w-8 ml-2 hover:bg-background/20"
+                              onClick={() => handleDownloadAttachment(msg.id, msg.file!.name)}
+                            >
                               <Download className="h-4 w-4" />
                             </Button>
                           </div>
@@ -201,33 +334,49 @@ useEffect(() => {
                   </div>
                 );
               })}
+              <div ref={messagesEndRef} />
             </div>
           </ScrollArea>
 
           {/* Composer */}
           <div className="p-4 bg-card/50 border-t border-border">
-            <form onSubmit={handleSendMessage} className="flex items-end gap-2">
-              <Button type="button" variant="ghost" size="icon" className="shrink-0 text-muted-foreground">
-                <Paperclip className="h-5 w-5" />
-              </Button>
-              <Input 
-                placeholder="Type a message..." 
-                className="min-h-10 bg-background resize-none py-3"
-                value={inputText}
-                onChange={e => setInputText(e.target.value)}
-              />
-              <Button type="submit" size="icon" className="shrink-0" disabled={!inputText.trim()}>
-                <Send className="h-5 w-5" />
-              </Button>
-            </form>
+            {activeConversation.status !== 'active' ? (
+              <p className="text-center text-sm text-muted-foreground py-2">
+                {activeConversation.status === 'pending'
+                  ? 'Approve this connection to start chatting.'
+                  : `This conversation is ${activeConversation.status}.`}
+              </p>
+            ) : (
+              <form onSubmit={handleSendMessage} className="flex items-end gap-2">
+                <input type="file" ref={fileInputRef} className="hidden" onChange={handleFileUpload} />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0 text-muted-foreground"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Paperclip className="h-5 w-5" />
+                </Button>
+                <Input 
+                  placeholder="Type a message..." 
+                  className="min-h-10 bg-background resize-none py-3"
+                  value={inputText}
+                  onChange={e => setInputText(e.target.value)}
+                />
+                <Button type="submit" size="icon" className="shrink-0" disabled={!inputText.trim()}>
+                  <Send className="h-5 w-5" />
+                </Button>
+              </form>
+            )}
           </div>
         </div>
       ) : (
-        <div className="hidden md:flex flex-1 items-center justify-center bg-background flex-col text-center p-8">
-          <div className="h-16 w-16 rounded-full bg-muted flex items-center justify-center mb-4">
-            <MessageSquare className="h-8 w-8 text-muted-foreground/50" />
+        <div className="hidden md:flex flex-1 items-center justify-center bg-background/50 flex-col text-center p-8">
+          <div className="h-16 w-16 rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20 flex items-center justify-center mb-4">
+            <MessageSquare className="h-8 w-8" />
           </div>
-          <h3 className="text-xl font-medium mb-2">No conversation selected</h3>
+          <h3 className="text-xl font-semibold mb-2">No conversation selected</h3>
           <p className="text-muted-foreground max-w-sm">
             Choose a conversation from the sidebar or share an endpoint to start chatting privately.
           </p>
@@ -236,5 +385,3 @@ useEffect(() => {
     </div>
   );
 }
-
-// Need to import missing icons for above

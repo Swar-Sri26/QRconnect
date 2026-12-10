@@ -1,7 +1,14 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { useDispatch, useSelector } from 'react-redux';
-import { addMessage, addConversation, updateConversationLastActivity, fetchConversations } from '../store/chatSlice';
+import {
+  addMessage,
+  addConversation,
+  updateConversation,
+  fetchConversations,
+  normalizeConversation,
+  normalizeMessage,
+} from '../store/chatSlice';
 import { RootState, AppDispatch } from '../store/store';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL
@@ -9,6 +16,7 @@ const SOCKET_URL = import.meta.env.VITE_API_URL
   : 'http://localhost:5000';
 
 let globalSocket: Socket | null = null;
+let globalToken: string | null = null;
 
 export function useOwnerSocket() {
   const dispatch = useDispatch<AppDispatch>();
@@ -17,12 +25,25 @@ export function useOwnerSocket() {
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
-    if (!user || !token) return;
+    if (!user || !token) {
+      if (globalSocket) {
+        globalSocket.disconnect();
+        globalSocket = null;
+        globalToken = null;
+      }
+      socketRef.current = null;
+      return;
+    }
 
-    // Reuse existing socket if already connected
-    if (globalSocket) {
+    // Reuse existing socket only if it belongs to the same auth token
+    if (globalSocket && globalToken === token) {
       socketRef.current = globalSocket;
       return;
+    }
+
+    if (globalSocket) {
+      globalSocket.disconnect();
+      globalSocket = null;
     }
 
     const socket = io(SOCKET_URL, {
@@ -42,49 +63,37 @@ export function useOwnerSocket() {
     });
 
     // New conversation started by a visitor
-    socket.on('new_conversation', (data: { conversation: any; endpointName: string }) => {
-      dispatch(
-        addConversation({
-          id: data.conversation.id,
-          endpointId: data.conversation.endpoint,
-          visitorId: data.conversation.visitor?.sessionId || data.conversation.id,
-          visitorName: data.conversation.visitor?.name || 'Visitor',
-          status: data.conversation.status,
-          lastActivity: data.conversation.lastActivity,
-          expiresAt: data.conversation.expiresAt,
-          unreadCount: 0,
-        })
-      );
+    socket.on('new_conversation', (data: { conversation: any; endpointName?: string }) => {
+      if (data.conversation) {
+        const normalized = normalizeConversation(data.conversation);
+        if (data.endpointName && !normalized.endpointName) {
+          normalized.endpointName = data.endpointName;
+        }
+        dispatch(addConversation(normalized));
+      }
       dispatch(fetchConversations());
     });
 
-    // New message from visitor
-    socket.on('new_message', (data: { message: any; conversationId: string }) => {
-      const msg = data.message || data;
-      const conversationId = data.conversationId || msg.conversation;
+    // Conversation approved/declined/blocked
+    socket.on('conversation_updated', (data: { conversation: any }) => {
+      if (data.conversation) {
+        dispatch(updateConversation(normalizeConversation(data.conversation)));
+      }
       dispatch(fetchConversations());
+    });
+
+    // New message from visitor or owner
+    socket.on('new_message', (data: { message?: any; conversationId?: string }) => {
+      const raw = data.message || data;
+      const conversationId = data.conversationId || raw.conversation;
+      if (!conversationId) return;
       dispatch(
         addMessage({
           conversationId,
-          message: {
-            id: msg.id,
-            conversationId,
-            senderId: msg.senderSessionId || msg.senderId || 'visitor',
-            text: msg.text,
-            file: msg.file
-              ? {
-                  id: msg.id,
-                  name: msg.file.originalName,
-                  size: msg.file.size,
-                  type: msg.file.mimeType,
-                  url: msg.file.url,
-                }
-              : undefined,
-            createdAt: msg.createdAt,
-            status: msg.status || 'sent',
-          },
+          message: normalizeMessage(raw, user.id),
         })
       );
+      dispatch(fetchConversations());
     });
 
     // Files uploaded to file_drop
@@ -93,31 +102,32 @@ export function useOwnerSocket() {
     });
 
     globalSocket = socket;
+    globalToken = token;
     socketRef.current = socket;
 
     return () => {
-      // Don't disconnect on unmount — keep alive for the session
+      // Disconnected cleanly above when user/token becomes null/changed
     };
   }, [user, token, dispatch]);
 
   const joinConversation = useCallback((conversationId: string) => {
-    socketRef.current?.emit('join_conversation', conversationId);
+    (socketRef.current || globalSocket)?.emit('join_conversation', conversationId);
   }, []);
 
   const leaveConversation = useCallback((conversationId: string) => {
-    socketRef.current?.emit('leave_conversation', conversationId);
+    (socketRef.current || globalSocket)?.emit('leave_conversation', conversationId);
   }, []);
 
   const emitTyping = useCallback((conversationId: string) => {
-    socketRef.current?.emit('typing', { conversationId });
+    (socketRef.current || globalSocket)?.emit('typing', { conversationId });
   }, []);
 
   const emitStopTyping = useCallback((conversationId: string) => {
-    socketRef.current?.emit('stop_typing', { conversationId });
+    (socketRef.current || globalSocket)?.emit('stop_typing', { conversationId });
   }, []);
 
   const markRead = useCallback((conversationId: string) => {
-    socketRef.current?.emit('mark_read', { conversationId });
+    (socketRef.current || globalSocket)?.emit('mark_read', { conversationId });
   }, []);
 
   return { joinConversation, leaveConversation, emitTyping, emitStopTyping, markRead };
@@ -132,6 +142,11 @@ export function useVisitorSocket(
   onTyping?: (typing: boolean) => void
 ) {
   const socketRef = useRef<Socket | null>(null);
+  const onMessageRef = useRef(onMessage);
+  const onTypingRef = useRef(onTyping);
+  onMessageRef.current = onMessage;
+  onTypingRef.current = onTyping;
+
   const sessionId = typeof window !== 'undefined'
     ? localStorage.getItem('visitorSessionId') || ''
     : '';
@@ -150,11 +165,11 @@ export function useVisitorSocket(
     });
 
     socket.on('new_message', (msg: any) => {
-      onMessage(msg);
+      onMessageRef.current(msg);
     });
 
-    socket.on('user_typing', () => onTyping?.(true));
-    socket.on('user_stop_typing', () => onTyping?.(false));
+    socket.on('user_typing', () => onTypingRef.current?.(true));
+    socket.on('user_stop_typing', () => onTypingRef.current?.(false));
 
     visitorSocket = socket;
     socketRef.current = socket;

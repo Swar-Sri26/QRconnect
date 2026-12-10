@@ -1,13 +1,21 @@
+const fs = require('fs');
+const path = require('path');
+
+const envPath = path.resolve(__dirname, '../.env');
+const legacyEnvPath = path.resolve(__dirname, './.env');
 require('dotenv').config({
-  path: require('path').resolve(__dirname, './.env')
+  path: fs.existsSync(envPath) ? envPath : legacyEnvPath,
 });
 
 if (!process.env.JWT_SECRET) {
   console.error('FATAL: JWT_SECRET is not set. Check server/.env');
   process.exit(1);
 }
-console.log('JWT_SECRET loaded:', Boolean(process.env.JWT_SECRET));
-console.log('JWT_SECRET length:', process.env.JWT_SECRET?.length || 0);
+
+if (!process.env.FRONTEND_URL) {
+  process.env.FRONTEND_URL = 'http://localhost:5173';
+}
+
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -16,20 +24,37 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
-const path = require('path');
-
 const authRoutes = require('./routes/auth');
 const endpointRoutes = require('./routes/endpoints');
 const visitorRoutes = require('./routes/visitor');
 const conversationRoutes = require('./routes/conversations');
 const fileRoutes = require('./routes/files');
 const analyticsRoutes = require('./routes/analytics');
+const privacyRoutes = require('./routes/privacy');
 const { errorHandler } = require('./middleware/errorHandler');
 const { setupSocketIO } = require('./utils/socket');
 const { startCleanupCron } = require('./utils/cleanup');
+const User = require('./models/User');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
+
+async function removeObsoleteUserIndexes() {
+  const indexes = await User.collection.indexes();
+  const obsoleteEmailIndex = indexes.find(
+    (index) =>
+      index.unique &&
+      !User.schema.path('email') &&
+      Object.keys(index.key).length === 1 &&
+      index.key.email === 1
+  );
+
+  if (obsoleteEmailIndex) {
+    await User.collection.dropIndex(obsoleteEmailIndex.name);
+    console.warn(`[DB] Removed obsolete unique user index: ${obsoleteEmailIndex.name}`);
+  }
+}
 
 // ------- Socket.IO Setup -------
 const io = new Server(server, {
@@ -74,17 +99,6 @@ const globalLimiter = rateLimit({
 });
 app.use('/api/', globalLimiter);
 
-// ------- Static Files (uploads) -------
-app.use(
-  '/uploads',
-  express.static(path.join(__dirname, '../uploads'), {
-    maxAge: '1d',
-    setHeaders: (res, filePath) => {
-      res.set('Content-Disposition', 'attachment');
-    },
-  })
-);
-
 // ------- Inject io into req -------
 app.use((req, res, next) => {
   req.io = io;
@@ -98,10 +112,16 @@ app.use('/api/visitor', visitorRoutes);
 app.use('/api/conversations', conversationRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/privacy', privacyRoutes);
 
 // ------- Health Check -------
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(dbReady ? 200 : 503).json({
+    status: dbReady ? 'ok' : 'degraded',
+    db: dbReady ? 'connected' : 'disconnected',
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // ------- 404 Handler -------
@@ -119,6 +139,7 @@ async function startServer() {
       serverSelectionTimeoutMS: 5000,
     });
     console.log('✅ MongoDB connected');
+    await removeObsoleteUserIndexes();
 
     // Start background cleanup cron
     startCleanupCron();

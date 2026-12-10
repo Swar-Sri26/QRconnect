@@ -2,14 +2,26 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const fs = require('fs');
+const rateLimit = require('express-rate-limit');
 const { body } = require('express-validator');
 const Endpoint = require('../models/Endpoint');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const File = require('../models/File');
+const User = require('../models/User');
+const AnalyticsEvent = require('../models/AnalyticsEvent');
 const { validate } = require('../middleware/errorHandler');
-const { upload, handleUploadError, UPLOAD_DIR } = require('../middleware/upload');
+const { upload, handleUploadError, UPLOAD_DIR, cleanupUploadedFiles } = require('../middleware/upload');
 const path = require('path');
+
+const connectLimiter = rateLimit({
+  windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many connection attempts. Please try again later.' },
+});
 
 /**
  * GET /api/visitor/endpoint/:token
@@ -35,9 +47,15 @@ router.get('/endpoint/:token', async (req, res, next) => {
     if (endpoint.status === 'expired') {
       return res.status(410).json({ message: 'This endpoint has expired and is no longer accepting connections.' });
     }
+    if (endpoint.accessControl?.isPublic === false) {
+      return res.status(403).json({ message: 'This endpoint is currently private.' });
+    }
 
-    // Increment scan count
-    await Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.scans': 1 } });
+    // Increment scan count and log scan event
+    await Promise.all([
+      Endpoint.findByIdAndUpdate(endpoint._id, { $inc: { 'stats.scans': 1 } }),
+      AnalyticsEvent.create({ owner: endpoint.owner, endpoint: endpoint._id, type: 'scan' }).catch(() => {}),
+    ]);
 
     // Return safe public info
     res.json({
@@ -65,6 +83,7 @@ router.get('/endpoint/:token', async (req, res, next) => {
  */
 router.post(
   '/connect',
+  connectLimiter,
   [
     body('token').trim().notEmpty().withMessage('Token is required'),
     body('visitorName').trim().isLength({ min: 1, max: 100 }).withMessage('Visitor name is required (max 100 chars)'),
@@ -82,6 +101,9 @@ router.post(
       if (!endpoint) {
         return res.status(404).json({ message: 'Endpoint not found or is no longer active.' });
       }
+      if (endpoint.accessControl?.isPublic === false) {
+        return res.status(403).json({ message: 'This endpoint is currently private.' });
+      }
 
       // Auto-expire check
       if (endpoint.expiresAt && new Date() > endpoint.expiresAt) {
@@ -94,6 +116,9 @@ router.post(
       if (endpoint.accessControl.requiresPassword) {
         if (!password) {
           return res.status(403).json({ message: 'This endpoint requires a password.', requiresPassword: true });
+        }
+        if (!endpoint.accessControl.password) {
+          return res.status(403).json({ message: 'Endpoint password is not configured. Contact owner.' });
         }
         const valid = await bcrypt.compare(password, endpoint.accessControl.password);
         if (!valid) {
@@ -274,24 +299,63 @@ router.post(
   handleUploadError,
   async (req, res, next) => {
     try {
+      const savedFiles = [];
+      let totalSize = 0;
+
       const sessionId = req.headers['x-session-id'];
       const visitorName = req.headers['x-visitor-name'] || 'Anonymous';
-      if (!sessionId) return res.status(401).json({ message: 'Session ID required.' });
+      if (!sessionId) {
+        cleanupUploadedFiles(req);
+        return res.status(401).json({ message: 'Session ID required.' });
+      }
 
-      const { endpointToken } = req.body;
-      if (!endpointToken) return res.status(400).json({ message: 'endpointToken is required.' });
+      const { endpointToken, password } = req.body;
+      if (!endpointToken) {
+        cleanupUploadedFiles(req);
+        return res.status(400).json({ message: 'endpointToken is required.' });
+      }
       if (!req.files || req.files.length === 0) return res.status(400).json({ message: 'No files uploaded.' });
 
-      const endpoint = await Endpoint.findOne({ token: endpointToken, status: 'active' });
-      if (!endpoint) return res.status(404).json({ message: 'Endpoint not found or inactive.' });
+      const endpoint = await Endpoint.findOne({ token: endpointToken, status: 'active' }).select('+accessControl.password');
+      if (!endpoint) {
+        cleanupUploadedFiles(req);
+        return res.status(404).json({ message: 'Endpoint not found or inactive.' });
+      }
+      if (endpoint.accessControl?.isPublic === false) {
+        cleanupUploadedFiles(req);
+        return res.status(403).json({ message: 'This endpoint is currently private.' });
+      }
 
       // Auto-expire check
       if (endpoint.expiresAt && new Date() > endpoint.expiresAt) {
+        endpoint.status = 'expired';
+        await endpoint.save();
+        cleanupUploadedFiles(req);
         return res.status(410).json({ message: 'This endpoint has expired.' });
       }
 
-      const savedFiles = [];
-      let totalSize = 0;
+      if (endpoint.accessControl?.requiresPassword) {
+        if (!password) {
+          cleanupUploadedFiles(req);
+          return res.status(403).json({ message: 'This endpoint requires a password.', requiresPassword: true });
+        }
+        if (!endpoint.accessControl.password) {
+          cleanupUploadedFiles(req);
+          return res.status(403).json({ message: 'Endpoint password is not configured. Contact owner.' });
+        }
+        const valid = await bcrypt.compare(password, endpoint.accessControl.password);
+        if (!valid) {
+          cleanupUploadedFiles(req);
+          return res.status(403).json({ message: 'Incorrect password.' });
+        }
+      }
+
+      const incomingSize = req.files.reduce((sum, f) => sum + (f.size || 0), 0);
+      const owner = await User.findById(endpoint.owner).select('storageUsedBytes storageMaxBytes');
+      if (owner && (owner.storageUsedBytes || 0) + incomingSize > (owner.storageMaxBytes || 5 * 1024 * 1024 * 1024)) {
+        cleanupUploadedFiles(req);
+        return res.status(413).json({ message: 'Owner storage quota exceeded.' });
+      }
 
       for (const f of req.files) {
         const fileDoc = new File({
@@ -310,17 +374,14 @@ router.post(
       }
 
       // Update endpoint stats and owner storage
-      await Endpoint.findByIdAndUpdate(endpoint._id, {
-        $inc: { 'stats.filesCount': req.files.length },
-      });
-
-      const { User } = require('../models/User');
-      // Update owner storage (best-effort)
-      try {
-        await require('../models/User').findByIdAndUpdate(endpoint.owner, {
+      await Promise.all([
+        Endpoint.findByIdAndUpdate(endpoint._id, {
+          $inc: { 'stats.filesCount': req.files.length },
+        }),
+        User.findByIdAndUpdate(endpoint.owner, {
           $inc: { storageUsedBytes: totalSize },
-        });
-      } catch (_) {}
+        }),
+      ]);
 
       // Notify owner
       if (req.io) {
@@ -334,6 +395,7 @@ router.post(
 
       res.status(201).json({ files: savedFiles, message: `${savedFiles.length} file(s) uploaded successfully.` });
     } catch (err) {
+      cleanupUploadedFiles(req);
       next(err);
     }
   }
@@ -352,20 +414,35 @@ router.post(
   async (req, res, next) => {
     try {
       const sessionId = req.headers['x-session-id'];
-      if (!sessionId) return res.status(401).json({ message: 'Session ID required.' });
+      if (!sessionId) {
+        cleanupUploadedFiles(req);
+        return res.status(401).json({ message: 'Session ID required.' });
+      }
       if (!req.file) return res.status(400).json({ message: 'No file uploaded.' });
 
       const { conversationId } = req.body;
-      if (!conversationId) return res.status(400).json({ message: 'conversationId required.' });
+      if (!conversationId) {
+        cleanupUploadedFiles(req);
+        return res.status(400).json({ message: 'conversationId required.' });
+      }
 
       const conversation = await Conversation.findOne({
         _id: conversationId,
         'visitor.sessionId': sessionId,
         status: 'active',
       });
-      if (!conversation) return res.status(404).json({ message: 'Conversation not found.' });
+      if (!conversation) {
+        cleanupUploadedFiles(req);
+        return res.status(404).json({ message: 'Conversation not found.' });
+      }
 
       const f = req.file;
+      const owner = await User.findById(conversation.owner).select('storageUsedBytes storageMaxBytes');
+      if (owner && (owner.storageUsedBytes || 0) + f.size > (owner.storageMaxBytes || 5 * 1024 * 1024 * 1024)) {
+        cleanupUploadedFiles(req);
+        return res.status(413).json({ message: 'Owner storage quota exceeded.' });
+      }
+
       const message = new Message({
         conversation: conversation._id,
         endpoint: conversation.endpoint,
@@ -381,6 +458,8 @@ router.post(
       });
       await message.save();
 
+      await User.findByIdAndUpdate(conversation.owner, { $inc: { storageUsedBytes: f.size } });
+
       conversation.lastActivity = new Date();
       conversation.unreadCountOwner += 1;
       await conversation.save();
@@ -395,9 +474,45 @@ router.post(
 
       res.status(201).json({ message: message.toJSON() });
     } catch (err) {
+      cleanupUploadedFiles(req);
       next(err);
     }
   }
 );
+
+/**
+ * GET /api/visitor/conversation/:conversationId/messages/:messageId/file
+ * Session-authenticated attachment download for visitor.
+ */
+router.get('/conversation/:conversationId/messages/:messageId/file', async (req, res, next) => {
+  try {
+    const sessionId = req.headers['x-session-id'] || req.query.sessionId;
+    if (!sessionId) return res.status(401).json({ message: 'Session ID required.' });
+
+    const conversation = await Conversation.findOne({
+      _id: req.params.conversationId,
+      'visitor.sessionId': String(sessionId),
+    });
+    if (!conversation) return res.status(404).json({ message: 'Conversation not found.' });
+
+    const message = await Message.findOne({
+      _id: req.params.messageId,
+      conversation: conversation._id,
+      isDeleted: false,
+    });
+    if (!message || !message.file?.storedName) {
+      return res.status(404).json({ message: 'Attachment not found.' });
+    }
+
+    const filePath = path.join(UPLOAD_DIR, message.file.storedName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ message: 'File no longer available on disk.' });
+    }
+
+    res.download(filePath, message.file.originalName);
+  } catch (err) {
+    next(err);
+  }
+});
 
 module.exports = router;

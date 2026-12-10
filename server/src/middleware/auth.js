@@ -28,6 +28,10 @@ async function authenticate(req, res, next) {
       return res.status(401).json({ message: 'User account not found or deactivated.' });
     }
 
+    if ((decoded.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+      return res.status(401).json({ message: 'Session expired. Please log in again.' });
+    }
+
     req.user = user;
     next();
   } catch (err) {

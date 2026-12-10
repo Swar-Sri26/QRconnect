@@ -23,9 +23,9 @@ const initialState: ChatState = {
 // Async thunks
 export const fetchConversations = createAsyncThunk(
   'chat/fetchConversations',
-  async (params: { endpointId?: string; status?: string; search?: string } = {}, { rejectWithValue }) => {
+  async (params: { endpointId?: string; status?: string; search?: string } | void = {}, { rejectWithValue }) => {
     try {
-      const data = await conversationsApi.list(params);
+      const data = await conversationsApi.list(params || undefined);
       return data.conversations;
     } catch (err: any) {
       return rejectWithValue(err.message || 'Failed to fetch conversations');
@@ -69,20 +69,24 @@ export const sendFile = createAsyncThunk(
   }
 );
 
-function normalizeConversation(c: any): Conversation {
+export function normalizeConversation(c: any): Conversation {
   return {
     id: c.id || c._id,
     endpointId: c.endpoint?.id || c.endpoint?._id || c.endpoint || c.endpointId,
+    endpointName: c.endpoint?.name || c.endpointName,
+    endpointType: c.endpoint?.type || c.endpointType,
     visitorId: c.visitor?.sessionId || c.visitorId || c.id,
     visitorName: c.visitor?.name || c.visitorName || 'Visitor',
-    status: c.status === 'pending' ? 'pending' : c.status === 'expired' ? 'expired' : 'active',
+    status: c.status || 'active',
+    approvalStatus: c.approvalStatus,
+    createdAt: c.createdAt,
     lastActivity: c.lastActivity || c.updatedAt,
     expiresAt: c.expiresAt,
-    unreadCount: c.unreadCountOwner || c.unreadCount || 0,
+    unreadCount: c.unreadCountOwner ?? c.unreadCount ?? 0,
   };
 }
 
-function normalizeMessage(m: any, currentUserId?: string): Message {
+export function normalizeMessage(m: any, currentUserId?: string): Message {
   return {
     id: m.id || m._id,
     conversationId: m.conversation || m.conversationId,
@@ -138,6 +142,12 @@ const chatSlice = createSlice({
       if (!exists) {
         state.conversations.unshift(action.payload);
         state.messages[action.payload.id] = [];
+      }
+    },
+    updateConversation: (state, action: PayloadAction<Conversation>) => {
+      const idx = state.conversations.findIndex((c) => c.id === action.payload.id);
+      if (idx !== -1) {
+        state.conversations[idx] = { ...state.conversations[idx], ...action.payload };
       }
     },
     updateConversationLastActivity: (
@@ -209,6 +219,7 @@ export const {
   setActiveConversation,
   addMessage,
   addConversation,
+  updateConversation,
   updateConversationLastActivity,
   clearMessages,
 } = chatSlice.actions;

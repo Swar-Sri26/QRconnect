@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { Button } from '../ui/button';
@@ -35,14 +35,31 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
   const [createdEndpoint, setCreatedEndpoint] = useState<Endpoint | null>(null);
 
   const handleNext = () => {
-    if (step < 4) setStep(step + 1);
+    if (step === 2 && type === 'permanent') {
+      setStep(4);
+    } else if (step < 4) {
+      setStep(step + 1);
+    }
   };
 
   const handleBack = () => {
-    if (step > 1) setStep(step - 1);
+    if (step === 4 && type === 'permanent') {
+      setStep(2);
+    } else if (step > 1) {
+      setStep(step - 1);
+    }
   };
 
   const handleGenerate = async () => {
+    if (requiresPassword && !password.trim()) {
+      toast({
+        title: 'Password required',
+        description: 'Please enter a password or turn off password protection.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     const result = await dispatch(
       createEndpoint({
         name,
@@ -109,6 +126,18 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-md md:max-w-lg lg:max-w-xl">
         <DialogHeader>
+          {step < 5 && (
+            <div className="flex items-center gap-1.5 mb-2">
+              {[1, 2, 3, 4].map((s) => (
+                <div
+                  key={s}
+                  className={`h-1.5 flex-1 rounded-full transition-colors ${
+                    s <= step ? 'bg-primary' : 'bg-muted'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
           <DialogTitle>
             {step === 1 && "What do you want to create?"}
             {step === 2 && "Name your endpoint"}
@@ -125,12 +154,12 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
         <div className="py-6">
           {/* Step 1: Type */}
           {step === 1 && (
-            <div className="grid gap-4">
+            <div className="grid gap-3.5">
               <div 
                 onClick={() => setType('permanent')}
-                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-colors ${type === 'permanent' ? 'border-primary bg-primary/5' : 'hover:border-primary/50'}`}
+                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-all duration-150 ${type === 'permanent' ? 'border-primary bg-primary/5 ring-2 ring-primary/20 shadow-sm' : 'hover:border-primary/50 hover:bg-muted/30'}`}
               >
-                <div className="bg-green-500/10 text-green-600 p-2 rounded-lg mr-4">
+                <div className="bg-green-500/10 text-green-600 ring-1 ring-green-500/20 p-2.5 rounded-xl mr-4">
                   <MessageSquare className="h-6 w-6" />
                 </div>
                 <div>
@@ -140,9 +169,9 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
               </div>
               <div 
                 onClick={() => setType('temporary')}
-                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-colors ${type === 'temporary' ? 'border-primary bg-primary/5' : 'hover:border-primary/50'}`}
+                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-all duration-150 ${type === 'temporary' ? 'border-primary bg-primary/5 ring-2 ring-primary/20 shadow-sm' : 'hover:border-primary/50 hover:bg-muted/30'}`}
               >
-                <div className="bg-amber-500/10 text-amber-600 p-2 rounded-lg mr-4">
+                <div className="bg-amber-500/10 text-amber-600 ring-1 ring-amber-500/20 p-2.5 rounded-xl mr-4">
                   <Timer className="h-6 w-6" />
                 </div>
                 <div>
@@ -152,9 +181,9 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
               </div>
               <div 
                 onClick={() => setType('file_drop')}
-                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-colors ${type === 'file_drop' ? 'border-primary bg-primary/5' : 'hover:border-primary/50'}`}
+                className={`flex items-start p-4 border rounded-xl cursor-pointer transition-all duration-150 ${type === 'file_drop' ? 'border-primary bg-primary/5 ring-2 ring-primary/20 shadow-sm' : 'hover:border-primary/50 hover:bg-muted/30'}`}
               >
-                <div className="bg-blue-500/10 text-blue-600 p-2 rounded-lg mr-4">
+                <div className="bg-blue-500/10 text-blue-600 ring-1 ring-blue-500/20 p-2.5 rounded-xl mr-4">
                   <FolderDown className="h-6 w-6" />
                 </div>
                 <div>
@@ -249,7 +278,7 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
           {/* Step 5: Success */}
           {step === 5 && createdEndpoint && (
             <div className="flex flex-col items-center justify-center space-y-6 py-4">
-              <div className="p-4 bg-white rounded-2xl border-4 border-muted relative inline-block">
+              <div className="p-4 bg-white rounded-2xl border border-border ring-4 ring-primary/10 shadow-xl relative inline-block">
                 {createdEndpoint.qrDataUrl ? (
                   <img src={createdEndpoint.qrDataUrl} alt="QR Code" className="w-48 h-48" />
                 ) : (
@@ -287,8 +316,8 @@ export function CreateEndpointModal({ open, onOpenChange }: CreateEndpointModalP
               <ArrowLeft className="w-4 h-4 mr-2" /> Back
             </Button>
             
-            {step === 4 || (step === 2 && type === 'permanent') ? (
-              <Button onClick={handleGenerate} disabled={(step === 2 && !name.trim()) || isLoading}>
+            {step === 4 ? (
+              <Button onClick={handleGenerate} disabled={isLoading || (requiresPassword && !password.trim())}>
                 {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="w-4 h-4 mr-2" />} 
                 Generate QR
               </Button>

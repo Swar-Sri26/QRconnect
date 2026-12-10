@@ -68,4 +68,7 @@ conversationSchema.set('toJSON', {
   },
 });
 
+conversationSchema.index({ endpoint: 1, 'visitor.sessionId': 1, status: 1 });
+conversationSchema.index({ owner: 1, lastActivity: -1 });
+
 module.exports = mongoose.model('Conversation', conversationSchema);
